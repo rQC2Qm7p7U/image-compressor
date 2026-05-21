@@ -33,7 +33,6 @@ interface AppState {
     addFiles: (newFiles: File[]) => void;
     updateSettings: (settings: Partial<Settings>) => void;
     updateJob: (id: string, updates: Partial<Job>) => void;
-    clearAll: () => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -65,8 +64,6 @@ export const useAppStore = create<AppState>()(
             updateJob: (id, updates) => set((state) => ({
                 files: state.files.map((f) => f.id === id ? { ...f, ...updates } : f),
             })),
-
-            clearAll: () => set({ files: [] }),
         }),
         {
             name: 'imgcompressor-settings',

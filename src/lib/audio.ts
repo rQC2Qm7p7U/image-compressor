@@ -35,7 +35,9 @@ export function playUISound(type: 'click' | 'success' | 'drop' | 'error') {
     
     // Resume context if suspended (browser policy)
     if (ctx.state === 'suspended') {
-        ctx.resume();
+        ctx.resume().catch((e) => {
+            console.warn('Failed to resume AudioContext:', e);
+        });
     }
 
     const t = ctx.currentTime;
