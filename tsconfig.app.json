@@ -10,8 +10,7 @@
     ],
     "module": "ESNext",
     "types": [
-      "vite/client",
-      "wicg-file-system-access"
+      "vite/client"
     ],
     "skipLibCheck": true,
     /* Bundler mode */
