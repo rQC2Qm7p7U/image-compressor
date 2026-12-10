@@ -16,18 +16,42 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'prompt',
-      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
+      includeAssets: ['favicon.svg', 'pwa-192x192.png', 'pwa-512x512.png'],
       workbox: {
-        maximumFileSizeToCacheInBytes: WORKBOX_MAX_FILE_SIZE
+        maximumFileSizeToCacheInBytes: WORKBOX_MAX_FILE_SIZE,
+        // Precache core app shell & fonts (~320 KB); cache heavy HEIC/AVIF codecs lazily on first use
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globIgnores: ['**/heic2any-*.js', '**/avif_enc*.js'],
+        runtimeCaching: [
+          {
+            urlPattern: /(\.wasm|\/(heic2any|avif_enc)[^/]*\.js)$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'heavy-codecs-cache',
+              expiration: {
+                maxEntries: 16,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
       },
       manifest: {
         name: 'Image Compressor Pro',
         short_name: 'ImgCompressor',
-        description: 'Bulk Image Compression Tool',
+        description: 'Privacy-First Bulk Image Compression Tool',
         theme_color: '#16181d',
         background_color: '#16181d',
         display: 'standalone',
         icons: [
+          {
+            src: 'favicon.svg',
+            sizes: 'any',
+            type: 'image/svg+xml',
+          },
           {
             src: 'pwa-192x192.png',
             sizes: '192x192',

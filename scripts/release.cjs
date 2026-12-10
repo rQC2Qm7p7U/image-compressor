@@ -186,18 +186,52 @@ async function main() {
       }
     }
 
-    // 5. Build and Lint Gate
-    log('\n🏗 Running compilation and linting tests...', colors.yellow);
+    // 8. Update version files before build verification so __APP_VERSION__ matches newVersion
+    const origPkgRaw = fs.readFileSync(packageJsonPath, 'utf8');
+    const origLockRaw = fs.existsSync(packageLockJsonPath)
+      ? fs.readFileSync(packageLockJsonPath, 'utf8')
+      : null;
+
+    const restoreVersionFiles = () => {
+      fs.writeFileSync(packageJsonPath, origPkgRaw, 'utf8');
+      if (origLockRaw !== null) {
+        fs.writeFileSync(packageLockJsonPath, origLockRaw, 'utf8');
+      }
+    };
+
+    packageData.version = newVersion;
+    fs.writeFileSync(packageJsonPath, JSON.stringify(packageData, null, 2) + '\n', 'utf8');
+
+    if (origLockRaw !== null) {
+      try {
+        const lockData = JSON.parse(origLockRaw);
+        lockData.version = newVersion;
+        if (lockData.packages && lockData.packages['']) {
+          lockData.packages[''].version = newVersion;
+        }
+        fs.writeFileSync(packageLockJsonPath, JSON.stringify(lockData, null, 2) + '\n', 'utf8');
+      } catch (err) {
+        log('Warning: Failed to update version in package-lock.json', colors.yellow);
+      }
+    }
+
+    // 5. Lint, Test, and Production Build Gate (with updated __APP_VERSION__)
+    log('\n🏗 Running lint, unit tests, and compilation checks...', colors.yellow);
     try {
       log('Running: npm run lint', colors.blue);
       execSync('npm run lint', { stdio: 'inherit', cwd: path.join(__dirname, '..') });
       log('✓ Lint verification passed.', colors.green);
 
+      log('Running: npm test', colors.blue);
+      execSync('npm test', { stdio: 'inherit', cwd: path.join(__dirname, '..') });
+      log('✓ Unit tests passed.', colors.green);
+
       log('Running: npm run build', colors.blue);
       execSync('npm run build', { stdio: 'inherit', cwd: path.join(__dirname, '..') });
       log('✓ Production build passed.', colors.green);
     } catch (buildErr) {
-      throw new Error('Linting or Build verification failed. Please fix compile errors before releasing.');
+      restoreVersionFiles();
+      throw new Error('Verification gate (lint/test/build) failed. Reverted version files.');
     }
 
     // 6. Generate Release Notes in User's Signature Style
@@ -218,7 +252,7 @@ async function main() {
     const polish = [];
 
     commits.forEach(commit => {
-      const msg = commit.substring(8); // Strip commit hash
+      const msg = commit.replace(/^[0-9a-f]+\s+/i, ''); // Safely strip variable-length commit SHA
       const lower = msg.toLowerCase();
       if (lower.startsWith('feat') || msg.includes('✨')) {
         features.push(msg);
@@ -283,31 +317,14 @@ async function main() {
       const confirm = await askQuestion(`Proceed with creating release v${newVersion}? (y/N): `);
       if (confirm.toLowerCase() !== 'y' && confirm.toLowerCase() !== 'yes') {
         log('Release aborted by user.', colors.yellow);
+        restoreVersionFiles();
         cleanupTempNotes();
         return;
       }
     }
 
     // 8. Commit and Tag Process
-    log('\n💾 Executing version bump and tagging...', colors.yellow);
-    
-    // Update package.json
-    packageData.version = newVersion;
-    fs.writeFileSync(packageJsonPath, JSON.stringify(packageData, null, 2) + '\n', 'utf8');
-
-    // Update package-lock.json if it exists
-    if (fs.existsSync(packageLockJsonPath)) {
-      try {
-        const lockData = JSON.parse(fs.readFileSync(packageLockJsonPath, 'utf8'));
-        lockData.version = newVersion;
-        if (lockData.packages && lockData.packages['']) {
-          lockData.packages[''].version = newVersion;
-        }
-        fs.writeFileSync(packageLockJsonPath, JSON.stringify(lockData, null, 2) + '\n', 'utf8');
-      } catch (err) {
-        log('Warning: Failed to update version in package-lock.json', colors.yellow);
-      }
-    }
+    log('\n💾 Committing version bump and tagging...', colors.yellow);
 
     try {
       log('Staging files...', colors.blue);
@@ -442,7 +459,8 @@ function createGithubRelease(token, version, title, body) {
       method: 'POST',
       headers: {
         'User-Agent': 'NodeJS-Release-Script',
-        'Authorization': `token ${token}`,
+        'Authorization': `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(postData)
       }

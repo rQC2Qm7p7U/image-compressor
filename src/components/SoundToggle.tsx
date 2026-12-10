@@ -20,13 +20,15 @@ export const SoundToggle: React.FC = () => {
     };
 
     return (
-        <button 
+        <button
+            type="button"
             className="icon-control-btn"
             onClick={toggleSound}
             title={soundEnabled ? 'Sound enabled (Click to mute)' : 'Sound muted (Click to enable)'}
-            aria-label="Toggle sound"
+            aria-label="Sound effects"
+            aria-pressed={soundEnabled}
         >
-            <div className={`theme-toggle-inner`}>
+            <div className="theme-toggle-inner" aria-hidden="true">
                 {soundEnabled ? <Volume2 size={20} /> : <VolumeX size={20} />}
             </div>
         </button>
