@@ -31,13 +31,14 @@ export const ThemeToggle: React.FC = () => {
     };
 
     return (
-        <button 
+        <button
+            type="button"
             className="icon-control-btn animate-fade-up delay-100"
             onClick={cycleTheme}
             title={getTitle()}
-            aria-label="Toggle theme"
+            aria-label={`Color theme: ${theme}`}
         >
-            <div className={`theme-toggle-inner ${theme}`}>
+            <div className={`theme-toggle-inner ${theme}`} aria-hidden="true">
                 {getIcon()}
             </div>
         </button>

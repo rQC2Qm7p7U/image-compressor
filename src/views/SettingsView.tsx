@@ -2,23 +2,30 @@ import React from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { playUISound } from '../lib/audio';
 import { Tooltip } from '../components/Tooltip';
+import { RefreshCw } from 'lucide-react';
 
 interface SettingsViewProps {
     onNext: () => void;
 }
 
-/** Maximum allowed value for the resize width input (px) */
+/** Maximum allowed value for the resize dimension input (px) */
 const MAX_WIDTH_LIMIT = 10000;
 
 const FORMATS = [
-    { value: 'jpeg', label: 'JPEG', tip: 'Convert images to JPEG format' },
-    { value: 'webp', label: 'WebP', tip: 'Convert images to WebP format (Default)' },
-    { value: 'avif', label: 'AVIF', tip: 'Best compression, slower' },
+    { value: 'jpeg', label: 'JPEG', tip: 'Best compatibility, white fill on transparent areas' },
+    { value: 'webp', label: 'WebP', tip: 'Fastest balanced compression with transparency (Default)' },
+    { value: 'avif', label: 'AVIF', tip: 'Highest compression ratio via WebAssembly, slower' },
 ] as const;
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ onNext }) => {
-    const { settings, updateSettings, files } = useAppStore();
+    const settings = useAppStore((s) => s.settings);
+    const updateSettings = useAppStore((s) => s.updateSettings);
+    const files = useAppStore((s) => s.files);
+    const recompressAll = useAppStore((s) => s.recompressAll);
+
     const [localWidth, setLocalWidth] = React.useState<string>(settings.maxWidth.toString());
+
+    const isProcessing = files.some((f) => f.status === 'waiting' || f.status === 'processing');
 
     React.useEffect(() => {
         setLocalWidth(settings.maxWidth.toString());
@@ -37,7 +44,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNext }) => {
     const handleWidthBlur = () => {
         let val = parseInt(localWidth, 10);
         if (isNaN(val) || val < 1) {
-            val = 1920; // fallback to default
+            val = 1920;
         } else if (val > MAX_WIDTH_LIMIT) {
             val = MAX_WIDTH_LIMIT;
         }
@@ -48,15 +55,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNext }) => {
     return (
         <div className="settings-view animate-fade-up">
             <div>
-                <h2 style={{ fontSize: '1.5rem', marginBottom: '0.5rem' }}>Conversion Settings</h2>
-                <p className="settings-view__subtitle">Configure how your images will be compressed.</p>
+                <h2 className="settings-view__heading">Conversion Settings</h2>
+                <p className="settings-view__subtitle">
+                    Configure how your images will be compressed. Settings are saved automatically.
+                </p>
             </div>
 
             {/* Format Selection */}
-            <section className="card settings-section">
-                <h3 className="settings-section__title">Output Format</h3>
+            <fieldset className="card settings-section settings-fieldset">
+                <legend className="settings-section__title">Output Format</legend>
                 <div className="format-options">
-                    {FORMATS.map(fmt => (
+                    {FORMATS.map((fmt) => (
                         <Tooltip key={fmt.value} content={fmt.tip}>
                             <label
                                 className={`format-option${settings.format === fmt.value ? ' active' : ''}`}
@@ -65,6 +74,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNext }) => {
                                     type="radio"
                                     name="format"
                                     value={fmt.value}
+                                    className="visually-hidden"
                                     checked={settings.format === fmt.value}
                                     onChange={() => {
                                         playUISound('click');
@@ -76,16 +86,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNext }) => {
                         </Tooltip>
                     ))}
                 </div>
-            </section>
+            </fieldset>
 
             {/* Quality Slider */}
             <section className="card settings-section">
                 <div className="quality-header">
-                    <h3 className="settings-section__title" style={{ marginBottom: 0 }}>Quality</h3>
+                    <label
+                        htmlFor="quality-slider"
+                        className="settings-section__title settings-section__title--inline"
+                    >
+                        Quality
+                    </label>
                     <span className="quality-value">{settings.quality}%</span>
                 </div>
-                <Tooltip content="Adjust compression level (1-100)">
+                <Tooltip content="Adjust compression level (1–100)">
                     <input
+                        id="quality-slider"
                         type="range"
                         min="1"
                         max="100"
@@ -93,7 +109,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNext }) => {
                         onChange={(e) => updateSettings({ quality: Number(e.target.value) })}
                     />
                 </Tooltip>
-                <div className="quality-labels">
+                <div className="quality-labels" aria-hidden="true">
                     <span>Smaller Size</span>
                     <span>Better Quality</span>
                 </div>
@@ -101,51 +117,100 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNext }) => {
 
             {/* Resize Options */}
             <section className="card settings-section">
-                <div className="resize-header" style={{ marginBottom: settings.resize ? '1rem' : 0 }}>
-                    <h3 className="settings-section__title" style={{ marginBottom: 0 }}>Resize Image</h3>
-                    <Tooltip content="Enable resizing">
-                        <label className="switch">
-                            <input
-                                type="checkbox"
-                                checked={settings.resize}
-                                onChange={(e) => {
-                                    playUISound('click');
-                                    updateSettings({ resize: e.target.checked });
-                                }}
-                            />
-                            <span style={{ marginLeft: '0.5rem' }}>{settings.resize ? 'Enabled' : 'Disabled'}</span>
-                        </label>
-                    </Tooltip>
+                <div className="resize-header">
+                    <div>
+                        <h3 className="settings-section__title settings-section__title--inline">
+                            Resize Image
+                        </h3>
+                        <p className="settings-hint">
+                            Bounds the longest side (width or height) proportionally.
+                        </p>
+                    </div>
+                    <label className="switch">
+                        <input
+                            type="checkbox"
+                            checked={settings.resize}
+                            onChange={(e) => {
+                                playUISound('click');
+                                updateSettings({ resize: e.target.checked });
+                            }}
+                        />
+                        <span>{settings.resize ? 'Enabled' : 'Disabled'}</span>
+                    </label>
                 </div>
 
                 {settings.resize && (
-                    <div>
-                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.9rem' }}>Max Width (px)</label>
-                        <Tooltip content="Maximum width in pixels">
-                            <input
-                                type="number"
-                                value={localWidth}
-                                min="1"
-                                max={MAX_WIDTH_LIMIT}
-                                onChange={handleWidthChange}
-                                onBlur={handleWidthBlur}
-                                className="resize-input"
-                            />
-                        </Tooltip>
+                    <div className="resize-field">
+                        <label htmlFor="max-dimension-input" className="resize-field__label">
+                            Max Dimension — Longest Side (px)
+                        </label>
+                        <input
+                            id="max-dimension-input"
+                            type="number"
+                            value={localWidth}
+                            min="1"
+                            max={MAX_WIDTH_LIMIT}
+                            onChange={handleWidthChange}
+                            onBlur={handleWidthBlur}
+                            className="resize-input"
+                        />
                     </div>
                 )}
             </section>
 
-            <button
-                className="btn btn-primary settings-submit"
-                onClick={() => {
-                    playUISound('click');
-                    onNext();
-                }}
-                title="Save settings and return to Compress tab"
-            >
-                {files.length === 0 ? 'Save Settings & Go to Compress' : `Start Compression (${files.length} images)`}
-            </button>
+            {/* Smart Size Guard */}
+            <section className="card settings-section">
+                <div className="resize-header">
+                    <div>
+                        <h3 className="settings-section__title settings-section__title--inline">
+                            Smart Size Guard
+                        </h3>
+                        <p className="settings-hint">
+                            Keep the original file if re-encoding would make it larger (skipped when
+                            resizing or converting HEIC).
+                        </p>
+                    </div>
+                    <label className="switch">
+                        <input
+                            type="checkbox"
+                            checked={settings.keepOriginalIfLarger}
+                            onChange={(e) => {
+                                playUISound('click');
+                                updateSettings({ keepOriginalIfLarger: e.target.checked });
+                            }}
+                        />
+                        <span>{settings.keepOriginalIfLarger ? 'Enabled' : 'Disabled'}</span>
+                    </label>
+                </div>
+            </section>
+
+            {/* Actions */}
+            <div className="settings-actions">
+                {files.length > 0 && !isProcessing && (
+                    <button
+                        type="button"
+                        className="btn settings-submit"
+                        onClick={() => {
+                            playUISound('click');
+                            recompressAll();
+                            onNext();
+                        }}
+                    >
+                        <RefreshCw size={18} aria-hidden="true" />
+                        <span>Re-compress Loaded Files ({files.length})</span>
+                    </button>
+                )}
+                <button
+                    type="button"
+                    className="btn btn-primary settings-submit"
+                    onClick={() => {
+                        playUISound('click');
+                        onNext();
+                    }}
+                >
+                    {files.length === 0 ? 'Save & Go to Compress' : 'Back to Compress'}
+                </button>
+            </div>
         </div>
     );
 };
