@@ -4,22 +4,53 @@ on:
   push:
     branches: [main]
 
+# Default to read-only permissions across the workflow (Principle of Least Privilege)
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
-      - name: Install and Build
+      - name: Install, Verify, and Build
         run: |
-          npm install
+          npm ci
+          npm run lint
+          npm test
           npm run build
 
-      - name: Deploy
+      - name: Upload Production Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: github-pages-dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # Write access is isolated to a clean container that never runs npm or untrusted build scripts
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository Metadata
+        uses: actions/checkout@v6
+
+      - name: Download Production Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: github-pages-dist
+          path: dist
+
+      - name: Deploy to gh-pages
         uses: JamesIves/github-pages-deploy-action@v4
         with:
           folder: dist

@@ -13,10 +13,11 @@ npm run release
 ### Available CLI Arguments
 
 - `--bump <patch|minor|major>`: Automatically bumps the version accordingly (e.g. `patch` bumps `1.5.3` -> `1.5.4`).
-- `--version <x.y.z>`: Sets an exact version.
-- `--token <github_token>`: Direct Personal Access Token argument (not recommended, prefer environment variables instead).
+- `--version <x.y.z>`: Sets an exact version (validated against strict SemVer).
 - `--dry-run`: Performs builds and lint tests, edits version files locally, generates release notes, and then reverts all changes. Useful for verification.
 - `--non-interactive`: Runs in headless mode without prompts or user confirmation (used by CI or AI agents).
+
+> **Note:** Passing tokens via `--token` on the command line is blocked to prevent leaking credentials in process tables (`ps`) and shell history. Pass `RELEASE_TOKEN` or `GITHUB_TOKEN` as an environment variable instead.
 
 ---
 

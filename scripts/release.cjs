@@ -1,40 +1,32 @@
 #!/usr/bin/env node
 
 /**
- * Release Automation Script
+ * Release Automation Script (Hardened)
  * Automates:
  * 1. Git branch check (main only)
  * 2. Git working tree clean check
- * 3. Version bump (package.json & package-lock.json)
+ * 3. Strict SemVer validation & version bump (package.json & package-lock.json)
  * 4. Automatic release notes generation from git history
- * 5. Production build and lint checks (npm run lint && npm run build)
- * 6. Local commit and tag
+ * 5. Production lint, unit test, and build checks
+ * 6. Local commit and tag (shell-free via execFileSync)
  * 7. Git push to origin
  * 8. Creating GitHub Release via REST API
  */
 
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const https = require('https');
 const readline = require('readline');
-
-// Parse CLI Arguments
-const args = process.argv.slice(2);
-const isDryRun = args.includes('--dry-run');
-const isNonInteractive = args.includes('--non-interactive');
-
-const bumpArgIndex = args.indexOf('--bump');
-const bumpType = bumpArgIndex !== -1 ? args[bumpArgIndex + 1] : null;
-
-const versionArgIndex = args.indexOf('--version');
-const customVersion = versionArgIndex !== -1 ? args[versionArgIndex + 1] : null;
-
-const tokenArgIndex = args.indexOf('--token');
-let githubToken = tokenArgIndex !== -1 ? args[tokenArgIndex + 1] : null;
+const { Writable } = require('stream');
 
 const repoOwner = 'rQC2Qm7p7U';
 const repoName = 'image-compressor';
+const PROJECT_ROOT = path.join(__dirname, '..');
+
+const SEMVER_REGEX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const SAFE_TAG_REGEX = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const ALLOWED_BUMP_TYPES = new Set(['patch', 'minor', 'major']);
 
 // Color logging helpers
 const colors = {
@@ -55,16 +47,55 @@ function errorLog(msg) {
   console.error(`${colors.red}${colors.bright}Error: ${msg}${colors.reset}`);
 }
 
-// Check git presence and state
-function runGit(cmd) {
+function isValidSemver(version) {
+  return typeof version === 'string' && SEMVER_REGEX.test(version);
+}
+
+/**
+ * Executes git directly without spawning a shell (prevents command injection).
+ * @param {string[]} gitArgs
+ */
+function runGit(gitArgs) {
+  if (!Array.isArray(gitArgs) || gitArgs.some((arg) => typeof arg !== 'string')) {
+    throw new Error('runGit expects an array of string arguments.');
+  }
   try {
-    return execSync(cmd, { encoding: 'utf8' }).trim();
-  } catch (err) {
-    throw new Error(`Git command failed: ${cmd}`);
+    return execFileSync('git', gitArgs, {
+      encoding: 'utf8',
+      cwd: PROJECT_ROOT,
+    }).trim();
+  } catch {
+    throw new Error(`Git command failed: git ${gitArgs.join(' ')}`);
   }
 }
 
-// Prompt helper
+/**
+ * Runs a predefined npm script without shell interpolation where possible.
+ * @param {'lint' | 'test' | 'build'} scriptName
+ */
+function runNpmScript(scriptName) {
+  const allowedScripts = new Set(['lint', 'test', 'build']);
+  if (!allowedScripts.has(scriptName)) {
+    throw new Error(`Disallowed npm script: ${scriptName}`);
+  }
+
+  if (process.env.npm_execpath && fs.existsSync(process.env.npm_execpath)) {
+    execFileSync(process.execPath, [process.env.npm_execpath, 'run', scriptName], {
+      stdio: 'inherit',
+      cwd: PROJECT_ROOT,
+    });
+    return;
+  }
+
+  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  execFileSync(npmBin, ['run', scriptName], {
+    stdio: 'inherit',
+    cwd: PROJECT_ROOT,
+    shell: process.platform === 'win32',
+  });
+}
+
+// Standard prompt helper
 function askQuestion(query) {
   const rl = readline.createInterface({
     input: process.stdin,
@@ -76,8 +107,54 @@ function askQuestion(query) {
   }));
 }
 
+// Masked prompt helper so secrets are never echoed to terminal stdout
+function askSecretQuestion(query) {
+  let muted = false;
+  const mutableStdout = new Writable({
+    write(chunk, encoding, callback) {
+      if (!muted) {
+        process.stdout.write(chunk, encoding);
+      }
+      callback();
+    }
+  });
+
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: mutableStdout,
+    terminal: true
+  });
+
+  return new Promise((resolve) => {
+    rl.question(query, (ans) => {
+      muted = false;
+      process.stdout.write('\n');
+      rl.close();
+      resolve(ans.trim());
+    });
+    muted = true;
+  });
+}
+
 // Main execution function
 async function main() {
+  const args = process.argv.slice(2);
+  const isDryRun = args.includes('--dry-run');
+  const isNonInteractive = args.includes('--non-interactive');
+
+  if (args.includes('--token') || args.some((a) => a.startsWith('--token='))) {
+    errorLog(
+      'Passing tokens via --token CLI flag is disabled because process arguments leak to `ps` and shell history. Use RELEASE_TOKEN or GITHUB_TOKEN environment variables instead.'
+    );
+    process.exit(1);
+  }
+
+  const bumpArgIndex = args.indexOf('--bump');
+  const bumpType = bumpArgIndex !== -1 ? args[bumpArgIndex + 1] : null;
+
+  const versionArgIndex = args.indexOf('--version');
+  const customVersion = versionArgIndex !== -1 ? args[versionArgIndex + 1] : null;
+
   log('==================================================', colors.cyan);
   log('       🚀  GITHUB RELEASE AUTOMATION SUITE         ', colors.cyan + colors.bright);
   log('==================================================', colors.cyan);
@@ -86,20 +163,17 @@ async function main() {
     // 1. Safety Checks
     log('\n🔍 Running pre-release safety checks...', colors.yellow);
 
-    // Check if git repository
-    if (!fs.existsSync(path.join(__dirname, '../.git'))) {
+    if (!fs.existsSync(path.join(PROJECT_ROOT, '.git'))) {
       throw new Error('Not a git repository. Please run this from the project root.');
     }
 
-    // Check current branch (must be main)
-    const currentBranch = runGit('git rev-parse --abbrev-ref HEAD');
+    const currentBranch = runGit(['rev-parse', '--abbrev-ref', 'HEAD']);
     log(`Current branch: ${currentBranch}`, colors.blue);
     if (currentBranch !== 'main') {
       throw new Error('Releases must be initiated from the "main" branch.');
     }
 
-    // Check clean working tree
-    const status = runGit('git status --porcelain');
+    const status = runGit(['status', '--porcelain']);
     if (status) {
       log('Uncommitted changes detected:\n' + status, colors.red);
       throw new Error('Working directory is not clean. Please commit or stash changes before releasing.');
@@ -107,86 +181,106 @@ async function main() {
     log('✓ Git working tree is clean.', colors.green);
 
     // 2. Load package.json version
-    const packageJsonPath = path.join(__dirname, '../package.json');
-    const packageLockJsonPath = path.join(__dirname, '../package-lock.json');
-    
+    const packageJsonPath = path.join(PROJECT_ROOT, 'package.json');
+    const packageLockJsonPath = path.join(PROJECT_ROOT, 'package-lock.json');
+
     if (!fs.existsSync(packageJsonPath)) {
       throw new Error('package.json not found.');
     }
 
     const packageData = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
     const oldVersion = packageData.version;
+    if (!isValidSemver(oldVersion)) {
+      throw new Error(`Invalid current version in package.json: ${String(oldVersion)}`);
+    }
     log(`Current version: ${oldVersion}`, colors.blue);
 
     // 3. Determine next version
     let newVersion = '';
-    if (customVersion) {
+    if (customVersion !== null) {
+      if (!isValidSemver(customVersion)) {
+        throw new Error('Invalid --version value. Expected strict SemVer format (e.g. 1.6.1 or 1.7.0-beta.1).');
+      }
       newVersion = customVersion;
-    } else if (bumpType) {
+    } else if (bumpType !== null) {
+      if (!ALLOWED_BUMP_TYPES.has(bumpType)) {
+        throw new Error('Invalid --bump value. Allowed values: patch, minor, major.');
+      }
       newVersion = bumpVersion(oldVersion, bumpType);
     } else if (isNonInteractive) {
-      newVersion = bumpVersion(oldVersion, 'patch'); // Default to patch for non-interactive
+      newVersion = bumpVersion(oldVersion, 'patch');
     } else {
-      // Interactive version prompt
       log('\nSelect version bump type:', colors.cyan);
       log(`1. Patch (→ ${bumpVersion(oldVersion, 'patch')})`);
       log(`2. Minor (→ ${bumpVersion(oldVersion, 'minor')})`);
       log(`3. Major (→ ${bumpVersion(oldVersion, 'major')})`);
       log('4. Custom version');
-      
+
       const choice = await askQuestion('Enter choice (1-4, default 1): ');
       if (choice === '2') {
         newVersion = bumpVersion(oldVersion, 'minor');
       } else if (choice === '3') {
         newVersion = bumpVersion(oldVersion, 'major');
       } else if (choice === '4') {
-        newVersion = await askQuestion('Enter custom version (e.g. 1.6.0): ');
-        if (!/^\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?$/.test(newVersion)) {
-          throw new Error('Invalid version format. Use semver format (X.Y.Z).');
-        }
+        newVersion = await askQuestion('Enter custom version (e.g. 1.6.1): ');
       } else {
         newVersion = bumpVersion(oldVersion, 'patch');
       }
     }
 
+    if (!isValidSemver(newVersion)) {
+      throw new Error('Invalid version format. Use strict SemVer format (X.Y.Z).');
+    }
+
     log(`Target release version: ${newVersion}`, colors.cyan + colors.bright);
 
     // Verify tag does not already exist
-    const tagExists = runGit(`git tag -l "v${newVersion}"`);
+    const tagExists = runGit(['tag', '-l', `v${newVersion}`]);
     if (tagExists) {
       throw new Error(`Git tag v${newVersion} already exists locally.`);
     }
 
-    // 4. Retrieve Github Token
-    if (!githubToken) {
-      // Try env vars
-      githubToken = process.env.RELEASE_TOKEN || process.env.GITHUB_TOKEN;
-    }
+    // 4. Retrieve GitHub Token
+    let githubToken = process.env.RELEASE_TOKEN || process.env.GITHUB_TOKEN || null;
 
     if (!githubToken) {
-      // Try loading from .env
-      const envPath = path.join(__dirname, '../.env');
+      const envPath = path.join(PROJECT_ROOT, '.env');
       if (fs.existsSync(envPath)) {
         const envContent = fs.readFileSync(envPath, 'utf8');
         const match = envContent.match(/^\s*(?!#)(?:RELEASE_TOKEN|GITHUB_TOKEN)\s*=\s*(.+)/m);
         if (match) {
-          githubToken = match[1].trim().replace(/['"]/g, '');
+          githubToken = match[1].trim().replace(/^['"]|['"]$/g, '');
         }
+      }
+    }
+
+    if (!githubToken) {
+      try {
+        const ghCliToken = execFileSync('gh', ['auth', 'token'], {
+          encoding: 'utf8',
+          cwd: PROJECT_ROOT,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+        if (ghCliToken) {
+          githubToken = ghCliToken;
+        }
+      } catch {
+        // GitHub CLI not installed or not logged in; fall through to prompt/error
       }
     }
 
     if (!githubToken && !isDryRun) {
       if (isNonInteractive) {
-        throw new Error('GitHub token not found. Please set GITHUB_TOKEN or RELEASE_TOKEN env variable.');
+        throw new Error('GitHub token not found. Please set RELEASE_TOKEN or GITHUB_TOKEN env variable.');
       } else {
-        githubToken = await askQuestion('GitHub Personal Access Token not found. Please enter it: ');
+        githubToken = await askSecretQuestion('GitHub Personal Access Token not found. Enter token (hidden): ');
         if (!githubToken) {
           throw new Error('GitHub token is required to create a remote release.');
         }
       }
     }
 
-    // 8. Update version files before build verification so __APP_VERSION__ matches newVersion
+    // 5. Update version files before build verification so __APP_VERSION__ matches newVersion
     const origPkgRaw = fs.readFileSync(packageJsonPath, 'utf8');
     const origLockRaw = fs.existsSync(packageLockJsonPath)
       ? fs.readFileSync(packageLockJsonPath, 'utf8')
@@ -210,49 +304,54 @@ async function main() {
           lockData.packages[''].version = newVersion;
         }
         fs.writeFileSync(packageLockJsonPath, JSON.stringify(lockData, null, 2) + '\n', 'utf8');
-      } catch (err) {
+      } catch {
         log('Warning: Failed to update version in package-lock.json', colors.yellow);
       }
     }
 
-    // 5. Lint, Test, and Production Build Gate (with updated __APP_VERSION__)
+    // 6. Lint, Test, and Production Build Gate
     log('\n🏗 Running lint, unit tests, and compilation checks...', colors.yellow);
     try {
       log('Running: npm run lint', colors.blue);
-      execSync('npm run lint', { stdio: 'inherit', cwd: path.join(__dirname, '..') });
+      runNpmScript('lint');
       log('✓ Lint verification passed.', colors.green);
 
-      log('Running: npm test', colors.blue);
-      execSync('npm test', { stdio: 'inherit', cwd: path.join(__dirname, '..') });
+      log('Running: npm run test', colors.blue);
+      runNpmScript('test');
       log('✓ Unit tests passed.', colors.green);
 
       log('Running: npm run build', colors.blue);
-      execSync('npm run build', { stdio: 'inherit', cwd: path.join(__dirname, '..') });
+      runNpmScript('build');
       log('✓ Production build passed.', colors.green);
-    } catch (buildErr) {
+    } catch {
       restoreVersionFiles();
       throw new Error('Verification gate (lint/test/build) failed. Reverted version files.');
     }
 
-    // 6. Generate Release Notes in User's Signature Style
+    // 7. Generate Release Notes
     log('\n📝 Auto-generating release notes from git history...', colors.yellow);
-    
+
     let lastTag = '';
     try {
-      lastTag = runGit('git describe --tags --abbrev=0');
-    } catch (err) {
+      const candidateTag = runGit(['describe', '--tags', '--abbrev=0']);
+      if (SAFE_TAG_REGEX.test(candidateTag)) {
+        lastTag = candidateTag;
+      } else {
+        log('Warning: Latest git tag has non-standard format; falling back to full history.', colors.yellow);
+      }
+    } catch {
       log('No previous tags found. Generating release notes from initial commit.', colors.yellow);
     }
 
-    const logCmd = lastTag ? `git log ${lastTag}..HEAD --oneline` : 'git log --oneline';
-    const commits = runGit(logCmd).split('\n').filter(Boolean);
-    
+    const logArgs = lastTag ? ['log', `${lastTag}..HEAD`, '--oneline'] : ['log', '--oneline'];
+    const commits = runGit(logArgs).split('\n').filter(Boolean);
+
     const features = [];
     const fixes = [];
     const polish = [];
 
-    commits.forEach(commit => {
-      const msg = commit.replace(/^[0-9a-f]+\s+/i, ''); // Safely strip variable-length commit SHA
+    commits.forEach((commit) => {
+      const msg = commit.replace(/^[0-9a-f]+\s+/i, '');
       const lower = msg.toLowerCase();
       if (lower.startsWith('feat') || msg.includes('✨')) {
         features.push(msg);
@@ -263,32 +362,28 @@ async function main() {
       }
     });
 
-    // Make signature style notes
     let releaseBody = '';
-    
+
     if (features.length > 0) {
       releaseBody += '✨ New Features\n';
-      features.forEach(f => {
-        const cleaned = formatCommitMessage(f);
-        releaseBody += `- ${cleaned}\n`;
+      features.forEach((f) => {
+        releaseBody += `- ${formatCommitMessage(f)}\n`;
       });
       releaseBody += '\n';
     }
 
     if (polish.length > 0) {
       releaseBody += '🚀 UX/UI Polish & Performance\n';
-      polish.forEach(p => {
-        const cleaned = formatCommitMessage(p);
-        releaseBody += `- ${cleaned}\n`;
+      polish.forEach((p) => {
+        releaseBody += `- ${formatCommitMessage(p)}\n`;
       });
       releaseBody += '\n';
     }
 
     if (fixes.length > 0) {
       releaseBody += '🐞 Bug Fixes & Stability\n';
-      fixes.forEach(f => {
-        const cleaned = formatCommitMessage(f);
-        releaseBody += `- ${cleaned}\n`;
+      fixes.forEach((f) => {
+        releaseBody += `- ${formatCommitMessage(f)}\n`;
       });
       releaseBody += '\n';
     }
@@ -306,13 +401,12 @@ async function main() {
     log(`Body:\n${releaseBody}`);
     log('-----------------------------\n', colors.cyan);
 
-    // Save temporary release notes for review
-    const tempNotesPath = path.join(__dirname, '../.github/RELEASE_NOTES_TEMP.md');
+    const tempNotesPath = path.join(PROJECT_ROOT, '.github/RELEASE_NOTES_TEMP.md');
     fs.mkdirSync(path.dirname(tempNotesPath), { recursive: true });
     fs.writeFileSync(tempNotesPath, `# ${releaseTitle}\n\n${releaseBody}`, 'utf8');
-    log(`Draft release notes saved to: .github/RELEASE_NOTES_TEMP.md`, colors.blue);
+    log('Draft release notes saved to: .github/RELEASE_NOTES_TEMP.md', colors.blue);
 
-    // 7. Interactive Confirmation
+    // 8. Interactive Confirmation
     if (!isNonInteractive) {
       const confirm = await askQuestion(`Proceed with creating release v${newVersion}? (y/N): `);
       if (confirm.toLowerCase() !== 'y' && confirm.toLowerCase() !== 'yes') {
@@ -323,32 +417,31 @@ async function main() {
       }
     }
 
-    // 8. Commit and Tag Process
+    // 9. Commit and Tag Process
     log('\n💾 Committing version bump and tagging...', colors.yellow);
 
     try {
       log('Staging files...', colors.blue);
-      runGit('git add package.json package-lock.json');
-      
+      runGit(['add', '--', 'package.json', 'package-lock.json']);
+
       log('Creating version bump commit...', colors.blue);
-      runGit(`git commit -m "chore: bump version to ${newVersion}"`);
-      
+      runGit(['commit', '-m', `chore: bump version to ${newVersion}`]);
+
       log('Creating local tag...', colors.blue);
-      runGit(`git tag -a "v${newVersion}" -m "Release v${newVersion}"`);
+      runGit(['tag', '-a', `v${newVersion}`, '-m', `Release v${newVersion}`]);
       log(`✓ Tag v${newVersion} created locally.`, colors.green);
     } catch (gitErr) {
-      // Rollback changes
       errorLog('Failed during git operations. Rolling back version files...');
-      execSync('git checkout package.json package-lock.json');
+      runGit(['checkout', '--', 'package.json', 'package-lock.json']);
       throw gitErr;
     }
 
-    // 9. Push changes & Remote tagging
+    // 10. Push changes & Remote tagging
     if (isDryRun) {
       log('\n⚠️ DRY-RUN MODE: Skipping git push and GitHub API release creation.', colors.yellow + colors.bright);
       log('Rolling back local commit and tag to leave working directory clean...', colors.blue);
-      runGit(`git tag -d "v${newVersion}"`);
-      runGit('git reset --hard HEAD~1');
+      runGit(['tag', '-d', `v${newVersion}`]);
+      runGit(['reset', '--hard', 'HEAD~1']);
       log('✓ Local changes reverted successfully.', colors.green);
       cleanupTempNotes();
       return;
@@ -356,24 +449,24 @@ async function main() {
 
     log('\n📤 Pushing changes to remote origin...', colors.yellow);
     try {
-      runGit('git push origin main');
-      runGit(`git push origin "v${newVersion}"`);
+      runGit(['push', 'origin', 'main']);
+      runGit(['push', 'origin', `v${newVersion}`]);
       log('✓ Pushed to GitHub successfully.', colors.green);
     } catch (pushErr) {
       errorLog('Pushing to remote origin failed.');
       log('Initiating rollback of local commit and tag...', colors.yellow);
-      runGit(`git tag -d "v${newVersion}"`);
-      runGit('git reset --hard HEAD~1');
+      runGit(['tag', '-d', `v${newVersion}`]);
+      runGit(['reset', '--hard', 'HEAD~1']);
       throw new Error(`Failed to push tag/commits: ${pushErr.message}`);
     }
 
-    // 10. Call GitHub API to create release
+    // 11. Call GitHub API to create release
     log('\n🌐 Creating GitHub Release via API...', colors.yellow);
     await createGithubRelease(githubToken, newVersion, releaseTitle, releaseBody);
-    
+
     log('\n🎉 RELEASE COMPLETED SUCCESSFULLY!', colors.green + colors.bright);
     log(`Release URL: https://github.com/${repoOwner}/${repoName}/releases/tag/v${newVersion}`, colors.cyan);
-    
+
     cleanupTempNotes();
   } catch (err) {
     errorLog(err.message);
@@ -381,21 +474,23 @@ async function main() {
   }
 }
 
-// Clean up temporary release notes
 function cleanupTempNotes() {
-  const tempNotesPath = path.join(__dirname, '../.github/RELEASE_NOTES_TEMP.md');
+  const tempNotesPath = path.join(PROJECT_ROOT, '.github/RELEASE_NOTES_TEMP.md');
   if (fs.existsSync(tempNotesPath)) {
     try {
       fs.unlinkSync(tempNotesPath);
-    } catch (e) {
+    } catch {
       // Ignore
     }
   }
 }
 
-// Bumps semver version string
 function bumpVersion(version, type) {
-  const parts = version.split('.');
+  if (!isValidSemver(version)) {
+    throw new Error(`Cannot bump invalid SemVer string: ${String(version)}`);
+  }
+  const core = version.split('-')[0];
+  const parts = core.split('.');
   let major = parseInt(parts[0], 10);
   let minor = parseInt(parts[1], 10);
   let patch = parseInt(parts[2], 10);
@@ -414,33 +509,22 @@ function bumpVersion(version, type) {
   return `${major}.${minor}.${patch}`;
 }
 
-// Parse/Format commit message for release notes
 function formatCommitMessage(msg) {
   let cleaned = msg.trim();
-  
-  // Strip conventional commit prefix if exists
   cleaned = cleaned.replace(/^(feat|fix|docs|style|refactor|perf|test|chore|ci)(?:\([^)]+\))?:\s*/i, '');
-  
-  // Capitalize first letter
   cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-  
-  // Format bold key nouns/features
   cleaned = cleaned.replace(/`([^`]+)`/g, '**$1**');
-  
   return cleaned;
 }
 
-// Generates a short descriptive release title suffix
 function getReleaseTitleSnippet(feats, polish, fixes) {
   const words = [];
   if (feats.length > 0) words.push('New Features');
   if (polish.length > 0) words.push('UI/UX Polish');
   if (fixes.length > 0) words.push('Stability Fixes');
-  
   return words.join(' & ') || 'Update';
 }
 
-// GitHub API call to create release
 function createGithubRelease(token, version, title, body) {
   return new Promise((resolve, reject) => {
     const postData = JSON.stringify({
@@ -449,7 +533,7 @@ function createGithubRelease(token, version, title, body) {
       name: title,
       body: body,
       draft: false,
-      prerelease: false
+      prerelease: version.includes('-')
     });
 
     const options = {
@@ -477,9 +561,13 @@ function createGithubRelease(token, version, title, body) {
           log(`✓ GitHub Release created. (HTTP ${res.statusCode})`, colors.green);
           resolve();
         } else {
-          reject(new Error(`GitHub API returned error ${res.statusCode}: ${responseBody}`));
+          reject(new Error(`GitHub API returned error ${res.statusCode}`));
         }
       });
+    });
+
+    req.setTimeout(30_000, () => {
+      req.destroy(new Error('GitHub API request timed out after 30s'));
     });
 
     req.on('error', (e) => {
@@ -491,5 +579,12 @@ function createGithubRelease(token, version, title, body) {
   });
 }
 
-// Run main
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = {
+  isValidSemver,
+  bumpVersion,
+  formatCommitMessage,
+};
