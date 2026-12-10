@@ -140,6 +140,9 @@ export const ImportView: React.FC<ImportViewProps> = ({ onIngestFiles, onOpenSet
                     {settings.keepOriginalIfLarger && (
                         <span className="setting-chip">Size guard</span>
                     )}
+                    {settings.stripMetadata && (
+                        <span className="setting-chip">EXIF stripped</span>
+                    )}
                 </div>
                 <button
                     type="button"

@@ -12,11 +12,16 @@ interface ThemeContextType {
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 const STORAGE_KEY = 'theme-preference';
+const ALLOWED_THEMES = new Set<ThemeMode>(['light', 'dark', 'system']);
+
+function parseStoredTheme(raw: string | null): ThemeMode {
+    return raw && ALLOWED_THEMES.has(raw as ThemeMode) ? (raw as ThemeMode) : 'system';
+}
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [theme, setThemeState] = useState<ThemeMode>(() => {
         try {
-            return (localStorage.getItem(STORAGE_KEY) as ThemeMode) || 'system';
+            return parseStoredTheme(localStorage.getItem(STORAGE_KEY));
         } catch {
             return 'system';
         }

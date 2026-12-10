@@ -11,7 +11,11 @@ import { ThemeToggle } from './components/ThemeToggle';
 import { SoundToggle } from './components/SoundToggle';
 import { useAppStore } from './store/useAppStore';
 import { useBatchOrchestrator } from './lib/batchController';
-import { classifyInputFile } from './lib/imageValidation';
+import {
+    classifyInputFile,
+    MAX_BATCH_FILES,
+    MAX_BATCH_TOTAL_BYTES,
+} from './lib/imageValidation';
 import { playUISound } from './lib/audio';
 
 function AppShell() {
@@ -27,22 +31,55 @@ function AppShell() {
         (incoming: File[]) => {
             if (incoming.length === 0) return;
 
+            const state = useAppStore.getState();
+            const hasActiveJobs = state.files.some(
+                (f) => f.status === 'waiting' || f.status === 'processing'
+            );
+            let currentCount = hasActiveJobs ? state.files.length : 0;
+            let currentBytes = hasActiveJobs
+                ? state.files.reduce((sum, f) => sum + f.originalSize, 0)
+                : 0;
+
             const validFiles: File[] = [];
             let svgSkipped = 0;
+            let tooLargeSkipped = 0;
+            let batchLimitSkipped = 0;
             let invalidSkipped = 0;
 
             for (const file of incoming) {
                 const check = classifyInputFile(file);
                 if (check.valid) {
+                    if (
+                        currentCount >= MAX_BATCH_FILES ||
+                        currentBytes + file.size > MAX_BATCH_TOTAL_BYTES
+                    ) {
+                        batchLimitSkipped++;
+                        continue;
+                    }
                     validFiles.push(file);
+                    currentCount++;
+                    currentBytes += file.size;
                 } else if (check.reason === 'svg') {
                     svgSkipped++;
+                } else if (check.reason === 'too_large') {
+                    tooLargeSkipped++;
                 } else {
                     invalidSkipped++;
                 }
             }
 
-            if (svgSkipped > 0) {
+            if (tooLargeSkipped > 0) {
+                playUISound('error');
+                showToast(
+                    `Skipped ${tooLargeSkipped} file${tooLargeSkipped > 1 ? 's' : ''} exceeding the 100 MB limit.`,
+                    'error'
+                );
+            } else if (batchLimitSkipped > 0) {
+                showToast(
+                    `Batch capped at ${MAX_BATCH_FILES} files / 500 MB (${batchLimitSkipped} extra skipped).`,
+                    'info'
+                );
+            } else if (svgSkipped > 0) {
                 showToast(
                     `Skipped ${svgSkipped} SVG file${svgSkipped > 1 ? 's' : ''} (vector graphics don't use raster compression).`,
                     'info'

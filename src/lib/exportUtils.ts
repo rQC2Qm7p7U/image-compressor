@@ -3,6 +3,8 @@ import type { Job } from '../store/useAppStore';
 
 export const DEFAULT_ZIP_FILENAME = 'images.zip';
 const OBJECT_URL_REVOKE_DELAY_MS = 15_000;
+const MAX_FILENAME_BASE_LENGTH = 120;
+const WINDOWS_RESERVED_NAME_RE = /^(CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|LPT[1-9\u00B9\u00B2\u00B3])$/i;
 
 export function formatBytes(bytes: number): string {
     const abs = Math.abs(bytes);
@@ -15,15 +17,33 @@ export function formatBytes(bytes: number): string {
 export function sanitizeBaseName(originalName: string): string {
     // Strip any folder prefix (e.g. from directory drag & drop)
     const baseOnly = originalName.split(/[/\\]/).pop() || '';
-    // Strip control chars and Windows/macOS reserved filename symbols
+    // Strip Unicode bidirectional override / zero-width spoofing chars (e.g. RLO U+202E)
+    const noBidi = baseOnly.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '');
+    // Strip ASCII/C1 control chars and Windows/macOS reserved filename symbols
     // eslint-disable-next-line no-control-regex
-    const cleaned = baseOnly.replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').trim();
+    const cleaned = noBidi.replace(/[<>:"/\\|?*\x00-\x1F\x7F-\x9F]/g, '_').trim();
 
     const dotIdx = cleaned.lastIndexOf('.');
     const withoutExt = dotIdx > 0 ? cleaned.slice(0, dotIdx) : cleaned.replace(/^\.+/, '');
-    const trimmed = withoutExt.replace(/^[.\s]+|[.\s]+$/g, '');
+    let trimmed = withoutExt.replace(/^[.\s]+|[.\s]+$/g, '');
 
-    return trimmed || 'image';
+    if (Array.from(trimmed).length > MAX_FILENAME_BASE_LENGTH) {
+        trimmed = Array.from(trimmed)
+            .slice(0, MAX_FILENAME_BASE_LENGTH)
+            .join('')
+            .replace(/[.\s]+$/g, '');
+    }
+
+    if (!trimmed) {
+        return 'image';
+    }
+
+    // Prefix Windows reserved device names so ZIP extraction never fails on Windows
+    if (WINDOWS_RESERVED_NAME_RE.test(trimmed)) {
+        return `_${trimmed}`;
+    }
+
+    return trimmed;
 }
 
 export const getExtensionFromMime = (mimeType: string): string => {

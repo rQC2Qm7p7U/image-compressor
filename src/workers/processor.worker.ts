@@ -1,5 +1,11 @@
 /// <reference lib="webworker" />
-import { calculateTargetSize, validateDimensions } from '../lib/imageValidation';
+import {
+    calculateTargetSize,
+    inspectImageHeader,
+    validateDimensions,
+    validateSourceDimensions,
+} from '../lib/imageValidation';
+import { sanitizeSettings } from '../lib/settingsValidation';
 
 type AvifEncodeFn = typeof import('@jsquash/avif/encode').default;
 
@@ -22,20 +28,32 @@ function getAvifEncoder(): Promise<AvifEncodeFn> {
 }
 
 self.onmessage = async (e: MessageEvent) => {
-    const { id, file, settings } = e.data;
+    if (!e.data || typeof e.data !== 'object') return;
+    const { id, file, settings: rawSettings } = e.data;
     let bitmap: ImageBitmap | null = null;
 
     try {
+        if (!(file instanceof Blob)) {
+            throw new Error('Invalid worker input: expected image Blob.');
+        }
+
+        const settings = sanitizeSettings(rawSettings);
+
+        // Defense-in-depth: verify magic bytes & source dimensions before full raster decoding
+        await inspectImageHeader(file);
+
         // 1. Decode honoring EXIF orientation
-        bitmap = await createImageBitmap(file as ImageBitmapSource, { imageOrientation: 'from-image' });
+        bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        validateSourceDimensions(bitmap.width, bitmap.height);
+
         const { width, height, resized } = calculateTargetSize(
             bitmap.width,
             bitmap.height,
-            Boolean(settings.resize),
-            Number(settings.maxWidth) || 1920
+            settings.resize,
+            settings.maxWidth
         );
 
-        // Guard against extreme resolutions that would OOM the browser tab
+        // Guard against extreme canvas resolutions that would OOM the browser tab
         validateDimensions(width, height);
 
         // 2. Resize & draw onto OffscreenCanvas

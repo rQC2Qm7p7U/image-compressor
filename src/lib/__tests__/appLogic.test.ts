@@ -5,6 +5,8 @@ import {
     validateDimensions,
     classifyInputFile,
     detectAnimatedImage,
+    inspectImageHeader,
+    MAX_INPUT_FILE_BYTES,
 } from '../imageValidation';
 import {
     sanitizeBaseName,
@@ -12,6 +14,7 @@ import {
     resolveUniqueFilename,
     createZipFromJobs,
 } from '../exportUtils';
+import { sanitizeSettings, DEFAULT_SETTINGS } from '../settingsValidation';
 import { Semaphore, WorkerPool, type WorkerHandle } from '../imageProcessor';
 import { useAppStore, type Job } from '../../store/useAppStore';
 
@@ -246,5 +249,231 @@ describe('useAppStore batch lifecycle', () => {
         useAppStore.getState().recompressAll();
         expect(useAppStore.getState().files[0].status).toBe('waiting');
         expect(useAppStore.getState().files[0].compressedSize).toBeUndefined();
+    });
+});
+
+function buildPngHeader(width: number, height: number, extraChunkType?: string): Blob {
+    const extraLen = extraChunkType ? 16 : 0;
+    const buf = new ArrayBuffer(33 + extraLen);
+    const bytes = new Uint8Array(buf);
+    const view = new DataView(buf);
+
+    // PNG signature
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    // IHDR length = 13
+    view.setUint32(8, 13, false);
+    bytes.set([0x49, 0x48, 0x44, 0x52], 12); // 'IHDR'
+    view.setUint32(16, width, false);
+    view.setUint32(20, height, false);
+    bytes[24] = 8; // bit depth
+    bytes[25] = 6; // RGBA
+
+    if (extraChunkType) {
+        view.setUint32(33, 4, false);
+        for (let i = 0; i < 4; i++) {
+            bytes[37 + i] = extraChunkType.charCodeAt(i);
+        }
+    }
+
+    return new Blob([bytes]);
+}
+
+function buildJpegHeader(width: number, height: number, withExif = false): Blob {
+    const segments: number[] = [0xff, 0xd8]; // SOI
+    if (withExif) {
+        // APP1 segment (0xFF 0xE1, length = 8, "Exif\0\0")
+        segments.push(0xff, 0xe1, 0x00, 0x08, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00);
+    }
+    // SOF0 segment (0xFF 0xC0, length = 11, precision = 8, height BE, width BE, components = 1)
+    segments.push(
+        0xff,
+        0xc0,
+        0x00,
+        0x0b,
+        0x08,
+        (height >>> 8) & 0xff,
+        height & 0xff,
+        (width >>> 8) & 0xff,
+        width & 0xff,
+        0x01,
+        0x01,
+        0x11,
+        0x00
+    );
+    segments.push(0xff, 0xd9); // EOI
+    return new Blob([new Uint8Array(segments)]);
+}
+
+function buildIsoBmffHeader(brand: string, width: number, height: number): Blob {
+    // ftyp (20 bytes) + meta (12 + iprp (8 + ipco (8 + ispe (20)))) = 68 bytes
+    const buf = new ArrayBuffer(68);
+    const bytes = new Uint8Array(buf);
+    const view = new DataView(buf);
+    const writeFourCC = (offset: number, code: string) => {
+        for (let i = 0; i < 4; i++) bytes[offset + i] = code.charCodeAt(i);
+    };
+
+    // ftyp box
+    view.setUint32(0, 20, false);
+    writeFourCC(4, 'ftyp');
+    writeFourCC(8, brand);
+    view.setUint32(12, 0, false);
+    writeFourCC(16, brand);
+
+    // meta FullBox (48 bytes)
+    view.setUint32(20, 48, false);
+    writeFourCC(24, 'meta');
+    view.setUint32(28, 0, false); // version + flags
+
+    // iprp Box (36 bytes)
+    view.setUint32(32, 36, false);
+    writeFourCC(36, 'iprp');
+
+    // ipco Box (28 bytes)
+    view.setUint32(40, 28, false);
+    writeFourCC(44, 'ipco');
+
+    // ispe FullBox (20 bytes)
+    view.setUint32(48, 20, false);
+    writeFourCC(52, 'ispe');
+    view.setUint32(56, 0, false); // version + flags
+    view.setUint32(60, width, false);
+    view.setUint32(64, height, false);
+
+    return new Blob([bytes]);
+}
+
+describe('security hardening', () => {
+    it('rejects files larger than MAX_INPUT_FILE_BYTES during classification', () => {
+        expect(
+            classifyInputFile({
+                name: 'huge.png',
+                type: 'image/png',
+                size: MAX_INPUT_FILE_BYTES + 1,
+            })
+        ).toEqual({
+            valid: false,
+            reason: 'too_large',
+        });
+    });
+
+    it('blocks disguised SVG/HTML payloads and non-image binaries via magic bytes', async () => {
+        const disguisedSvg = new File(
+            ['   <svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'],
+            'avatar.png',
+            { type: 'image/png' }
+        );
+        await expect(inspectImageHeader(disguisedSvg)).rejects.toThrow(
+            /Blocked disguised SVG\/HTML markup/
+        );
+
+        const fakeBinary = new File(
+            [new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03, 0, 0, 0, 4, 0, 0, 0])],
+            'photo.jpg',
+            { type: 'image/jpeg' }
+        );
+        await expect(inspectImageHeader(fakeBinary)).rejects.toThrow(
+            /File signature does not match/
+        );
+    });
+
+    it('extracts PNG, JPEG, and HEIC/AVIF header metadata & blocks decompression bombs pre-decode', async () => {
+        const cleanPng = buildPngHeader(1280, 720);
+        await expect(inspectImageHeader(cleanPng)).resolves.toMatchObject({
+            format: 'png',
+            width: 1280,
+            height: 720,
+            hasMetadata: false,
+        });
+
+        const exifPng = buildPngHeader(800, 600, 'eXIf');
+        await expect(inspectImageHeader(exifPng)).resolves.toMatchObject({
+            format: 'png',
+            hasMetadata: true,
+        });
+
+        const exifJpeg = buildJpegHeader(4032, 3024, true);
+        await expect(inspectImageHeader(exifJpeg)).resolves.toMatchObject({
+            format: 'jpeg',
+            width: 4032,
+            height: 3024,
+            hasMetadata: true,
+        });
+
+        const validHeic = buildIsoBmffHeader('heic', 4032, 3024);
+        await expect(inspectImageHeader(validHeic)).resolves.toMatchObject({
+            format: 'heic',
+            width: 4032,
+            height: 3024,
+        });
+
+        // 25,000 x 25,000 = 625 MP decompression bomb blocked before createImageBitmap!
+        const pngBomb = buildPngHeader(25_000, 25_000);
+        await expect(inspectImageHeader(pngBomb)).rejects.toThrow(
+            /exceeds the 100 MP decompression safety limit/
+        );
+
+        const heicBomb = buildIsoBmffHeader('heic', 22_000, 10_000);
+        await expect(inspectImageHeader(heicBomb)).rejects.toThrow(
+            /exceeds the 100 MP decompression safety limit/
+        );
+    });
+
+    it('clamps and sanitizes untrusted settings payloads', () => {
+        const tampered = {
+            format: 'svg+xml',
+            quality: Number.NaN,
+            resize: 'true',
+            maxWidth: -9999,
+            keepOriginalIfLarger: 1,
+            stripMetadata: null,
+            soundEnabled: 'no',
+        };
+        expect(sanitizeSettings(tampered)).toEqual({
+            ...DEFAULT_SETTINGS,
+            maxWidth: 1,
+        });
+
+        expect(
+            sanitizeSettings({
+                format: 'avif',
+                quality: 999,
+                resize: true,
+                maxWidth: 999_999,
+                stripMetadata: false,
+            })
+        ).toMatchObject({
+            format: 'avif',
+            quality: 100,
+            resize: true,
+            maxWidth: 10_000,
+            stripMetadata: false,
+        });
+    });
+
+    it('neutralizes Unicode RLO spoofing, Windows reserved names, and excessively long filenames', () => {
+        // Right-to-Left Override U+202E stripped
+        expect(sanitizeBaseName('invoice\u202Egpj.exe.png')).toBe('invoicegpj.exe');
+
+        // Windows reserved device names prefixed safely
+        expect(sanitizeBaseName('CON.jpg')).toBe('_CON');
+        expect(sanitizeBaseName('aux.png')).toBe('_aux');
+        expect(sanitizeBaseName('LPT1.webp')).toBe('_LPT1');
+
+        // Long filename capped at 120 chars
+        const veryLong = `${'a'.repeat(200)}.jpg`;
+        expect(sanitizeBaseName(veryLong)).toHaveLength(120);
+    });
+
+    it('validates SemVer strictly in release script to prevent shell/git argument injection', async () => {
+        // @ts-expect-error CommonJS script helper import
+        const releaseModule = await import('../../../scripts/release.cjs');
+        const { isValidSemver } = releaseModule;
+
+        expect(isValidSemver('1.6.1')).toBe(true);
+        expect(isValidSemver('2.0.0-beta.1')).toBe(true);
+        expect(isValidSemver('1.0.0; rm -rf /')).toBe(false);
+        expect(isValidSemver('1.0.0" && whoami #')).toBe(false);
+        expect(isValidSemver('--upload-pack=evil')).toBe(false);
     });
 });

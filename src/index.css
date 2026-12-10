@@ -267,6 +267,18 @@ kbd {
   align-items: center;
 }
 
+.toast-icon {
+  margin-right: 0.4rem;
+}
+
+.toast-icon--success {
+  color: hsl(var(--color-success));
+}
+
+.toast-icon--error {
+  color: hsl(var(--color-error));
+}
+
 .toast.success {
   border-left: 3px solid hsl(var(--color-success));
 }
@@ -283,7 +295,7 @@ kbd {
   background: hsl(var(--color-text-dim) / 0.4);
   width: 100%;
   transform-origin: left;
-  animation: toast-progress linear forwards;
+  animation: toast-progress 3500ms linear forwards;
 }
 
 .toast.success .toast-progress { background: hsl(var(--color-success) / 0.5); }
