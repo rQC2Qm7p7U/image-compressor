@@ -1,17 +1,21 @@
 # Production security headers for Netlify.
-# These extend the dev-only headers set in vite.config.ts to also cover production.
+# These extend the dev/preview headers set in vite.config.ts to cover production.
 
 [[headers]]
   for = "/*"
   [headers.values]
-    # Required for SharedArrayBuffer (used by WASM encoders in Web Workers)
+    # Full cross-origin isolation (required for SharedArrayBuffer used by WASM encoders)
     Cross-Origin-Opener-Policy = "same-origin"
     Cross-Origin-Embedder-Policy = "require-corp"
+    Cross-Origin-Resource-Policy = "same-origin"
 
-    # Restrict resource loading to same origin; allow WASM execution
-    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; connect-src 'self'"
+    # Enforce HTTPS for 2 years including subdomains
+    Strict-Transport-Security = "max-age=63072000; includeSubDomains; preload"
 
-    # Prevent clickjacking
+    # Strict Content Security Policy: no unsafe-inline scripts, no plugins, no framing, locked base-uri & form-action
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
+
+    # Prevent clickjacking in legacy browsers
     X-Frame-Options = "DENY"
 
     # Block MIME-type sniffing
@@ -20,5 +24,5 @@
     # Referrer policy
     Referrer-Policy = "strict-origin-when-cross-origin"
 
-    # Limit browser features
-    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+    # Disable unused sensitive browser APIs
+    Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"

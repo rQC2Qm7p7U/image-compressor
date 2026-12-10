@@ -21,6 +21,7 @@
 | v1.3.0 | UI: Shimmer-анимации, прогресс-бар, нативный UI для JPEG/WebP |
 | v1.3.1 | Security & UX: Фикс React ref concurrent rendering, защита Worker от NaN, удаление утечек username + старых скриптов |
 | v1.6.0 | Потоковый ZIP (`ZipPassThrough`), ленивый AVIF-энкодер и `WorkerPool`, вставка из буфера обмена, Smart Size Guard, self-hosted шрифт, a11y и unit-тесты |
+| v1.6.1 | Security Hardening: проверка magic bytes и размеров до декодирования (защита от decompression bombs), опция «Strip EXIF Metadata», валидация состояния/воркеров, защита ZIP от RLO и Windows-имён, внешний `theme-init.js` + CSP/HSTS/CORP, защита `release.cjs` и CI/CD |
 
 ---
 
@@ -51,9 +52,6 @@
 
 ### Кадрирование (Crop)
 Встроенный модальный инструмент — нажать иконку «ножницы» на файле, выделить область и сжать только её.
-
-### Удаление EXIF-метаданных
-Галочка «Remove EXIF metadata» в настройках — для приватности при публикации фото.
 
 ### Поддержка формата PNG
 Добавить `@jsquash/png` для lossless-сжатия PNG без потери качества.
