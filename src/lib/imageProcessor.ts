@@ -1,5 +1,10 @@
-import type { Job, Settings } from '../store/useAppStore';
-import { detectAnimatedImage, isHeicFile } from './imageValidation';
+import type { Job } from '../store/useAppStore';
+import { sanitizeSettings, type Settings } from './settingsValidation';
+import {
+    detectAnimatedImage,
+    inspectImageHeader,
+    type DetectedImageFormat,
+} from './imageValidation';
 
 /** Prevent spawning too many workers even on high-core machines */
 const MAX_CONCURRENCY_CAP = 4;
@@ -155,13 +160,13 @@ export interface CompressResult {
     warning?: string;
 }
 
-const WEB_SAFE_ORIGINAL_MIMES = new Set([
-    'image/jpeg',
-    'image/png',
-    'image/webp',
-    'image/avif',
-    'image/gif',
-]);
+const WEB_SAFE_ORIGINAL_FORMATS: Partial<Record<DetectedImageFormat, string>> = {
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    avif: 'image/avif',
+    gif: 'image/gif',
+};
 
 async function convertHeicBlob(file: File): Promise<Blob> {
     return heicSemaphore.run(async () => {
@@ -194,9 +199,14 @@ async function convertHeicBlob(file: File): Promise<Blob> {
     });
 }
 
-export const compressImage = async (job: Job, settings: Settings): Promise<CompressResult> => {
-    const isHeic = isHeicFile(job.file);
-    const isAnimated = !isHeic ? await detectAnimatedImage(job.file) : false;
+export const compressImage = async (job: Job, rawSettings: Settings): Promise<CompressResult> => {
+    const settings = sanitizeSettings(rawSettings);
+
+    // Verify true binary magic bytes & header dimensions BEFORE running decoders
+    const header = await inspectImageHeader(job.file);
+    const isHeic = header.format === 'heic';
+    const isAnimated =
+        header.isAnimated || (!isHeic ? await detectAnimatedImage(job.file) : false);
 
     // Run HEIC decoding before acquiring a WorkerPool slot so worker threads aren't blocked idle
     const fileToProcess: File | Blob = isHeic ? await convertHeicBlob(job.file) : job.file;
@@ -229,23 +239,24 @@ export const compressImage = async (job: Job, settings: Settings): Promise<Compr
             };
 
             const messageHandler = (e: MessageEvent) => {
+                if (!e.data || typeof e.data !== 'object') return;
                 const { id, status, blob: workerBlob, resized: wasResized, error } = e.data;
                 if (id !== job.id) return;
 
                 cleanup();
-                if (status === 'done') {
-                    const fallbackType =
+                if (status === 'done' && workerBlob instanceof Blob) {
+                    const expectedType =
                         settings.format === 'jpeg'
                             ? 'image/jpeg'
                             : settings.format === 'avif'
                               ? 'image/avif'
                               : 'image/webp';
                     const typedBlob = new Blob([workerBlob], {
-                        type: workerBlob.type || fallbackType,
+                        type: expectedType,
                     });
                     resolve({ blob: typedBlob, resized: Boolean(wasResized) });
                 } else {
-                    reject(new Error(error || 'Compression failed'));
+                    reject(new Error(typeof error === 'string' && error ? error : 'Compression failed'));
                 }
             };
 
@@ -256,18 +267,24 @@ export const compressImage = async (job: Job, settings: Settings): Promise<Compr
         });
     });
 
-    // Smart Size Guard: never bloat an already-optimized web image unless resizing or converting from HEIC
+    const verifiedOriginalMime = WEB_SAFE_ORIGINAL_FORMATS[header.format];
+    const blockedByMetadataPolicy = settings.stripMetadata && header.hasMetadata;
+
+    // Smart Size Guard: never bloat an already-optimized web image unless resizing, converting HEIC,
+    // or stripping embedded EXIF/XMP metadata under Privacy-First mode.
     const canKeepOriginal =
         !isHeic &&
         !resized &&
         settings.keepOriginalIfLarger &&
-        WEB_SAFE_ORIGINAL_MIMES.has(job.file.type) &&
+        !blockedByMetadataPolicy &&
+        Boolean(verifiedOriginalMime) &&
         blob.size >= job.file.size;
 
-    if (canKeepOriginal) {
+    if (canKeepOriginal && verifiedOriginalMime) {
         return {
-            blob: job.file,
+            blob: new Blob([job.file], { type: verifiedOriginalMime }),
             keptOriginal: true,
+            warning: header.hasMetadata ? 'Original kept (EXIF metadata preserved)' : undefined,
         };
     }
 

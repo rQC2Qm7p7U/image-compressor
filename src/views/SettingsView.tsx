@@ -167,7 +167,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNext }) => {
                         </h3>
                         <p className="settings-hint">
                             Keep the original file if re-encoding would make it larger (skipped when
-                            resizing or converting HEIC).
+                            resizing, converting HEIC, or stripping detected EXIF metadata).
                         </p>
                     </div>
                     <label className="switch">
@@ -180,6 +180,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNext }) => {
                             }}
                         />
                         <span>{settings.keepOriginalIfLarger ? 'Enabled' : 'Disabled'}</span>
+                    </label>
+                </div>
+            </section>
+
+            {/* Privacy Metadata Stripping */}
+            <section className="card settings-section">
+                <div className="resize-header">
+                    <div>
+                        <h3 className="settings-section__title settings-section__title--inline">
+                            Strip EXIF Metadata
+                        </h3>
+                        <p className="settings-hint">
+                            Guarantee removal of GPS coordinates, camera details, and XMP tags.
+                        </p>
+                    </div>
+                    <label className="switch">
+                        <input
+                            type="checkbox"
+                            checked={settings.stripMetadata}
+                            onChange={(e) => {
+                                playUISound('click');
+                                updateSettings({ stripMetadata: e.target.checked });
+                            }}
+                        />
+                        <span>{settings.stripMetadata ? 'Enabled' : 'Disabled'}</span>
                     </label>
                 </div>
             </section>

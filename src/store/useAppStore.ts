@@ -1,5 +1,12 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage, type StateStorage } from 'zustand/middleware';
+import {
+    DEFAULT_SETTINGS,
+    sanitizeSettings,
+    type Settings,
+} from '../lib/settingsValidation';
+
+export { DEFAULT_SETTINGS, sanitizeSettings, type Settings };
 
 export type JobStatus = 'waiting' | 'processing' | 'done' | 'error';
 
@@ -14,26 +21,6 @@ export interface Job {
     warning?: string;
     error?: string;
 }
-
-export interface Settings {
-    format: 'jpeg' | 'webp' | 'avif';
-    quality: number; // 1-100
-    resize: boolean;
-    /** Maximum allowed dimension (longest side: width or height) in pixels */
-    maxWidth: number;
-    /** Preserve original web-safe file if re-encoding increases file size (when not resizing) */
-    keepOriginalIfLarger: boolean;
-    soundEnabled: boolean;
-}
-
-export const DEFAULT_SETTINGS: Settings = {
-    format: 'webp',
-    quality: 80,
-    resize: false,
-    maxWidth: 1920,
-    keepOriginalIfLarger: true,
-    soundEnabled: true,
-};
 
 interface AppState {
     files: Job[];
@@ -180,7 +167,10 @@ export const useAppStore = create<AppState>()(
 
             updateSettings: (newSettings) =>
                 set((state) => ({
-                    settings: { ...state.settings, ...newSettings },
+                    settings: sanitizeSettings(
+                        { ...state.settings, ...newSettings },
+                        state.settings
+                    ),
                 })),
 
             updateJob: (id, updates, expectedBatchId) =>
@@ -195,27 +185,26 @@ export const useAppStore = create<AppState>()(
         }),
         {
             name: 'imgcompressor-settings',
-            version: 2,
+            version: 3,
             storage: createJSONStorage(() => safeStateStorage),
             partialize: (state) => ({ settings: state.settings }),
             migrate: (persistedState) => {
-                const prev = persistedState as { settings?: Partial<Settings> } | undefined;
+                const prev =
+                    persistedState && typeof persistedState === 'object'
+                        ? (persistedState as { settings?: unknown })
+                        : undefined;
                 return {
-                    settings: {
-                        ...DEFAULT_SETTINGS,
-                        ...(prev?.settings ?? {}),
-                    },
+                    settings: sanitizeSettings(prev?.settings, DEFAULT_SETTINGS),
                 };
             },
             merge: (persistedState, currentState) => {
-                const persisted = persistedState as Partial<AppState> | undefined;
+                const persisted =
+                    persistedState && typeof persistedState === 'object'
+                        ? (persistedState as { settings?: unknown })
+                        : undefined;
                 return {
                     ...currentState,
-                    settings: {
-                        ...DEFAULT_SETTINGS,
-                        ...currentState.settings,
-                        ...(persisted?.settings ?? {}),
-                    },
+                    settings: sanitizeSettings(persisted?.settings, currentState.settings),
                 };
             },
         }
