@@ -1,6 +1,8 @@
 <!doctype html>
 <html lang="en">
   <head>
+    <meta http-equiv="Content-Security-Policy" content="default-src &#39;self&#39;; script-src &#39;self&#39; &#39;wasm-unsafe-eval&#39;; worker-src &#39;self&#39; blob:; style-src &#39;self&#39; &#39;unsafe-inline&#39;; font-src &#39;self&#39;; img-src &#39;self&#39; blob: data:; connect-src &#39;self&#39;; object-src &#39;none&#39;; base-uri &#39;self&#39;; form-action &#39;none&#39;">
+
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/pwa-192x192.png" />
@@ -8,26 +10,11 @@
     <meta name="theme-color" content="#16181d" />
     <meta name="description" content="Privacy-first batch image compressor for WebP, JPEG, AVIF, and HEIC running 100% locally in your browser." />
     <title>ImgCompressor — Privacy-First Batch Image Compression</title>
-    <script>
-      (function() {
-        try {
-          var savedTheme = localStorage.getItem('theme-preference') || 'system';
-          var isDark = false;
-          if (savedTheme === 'dark') {
-            isDark = true;
-          } else if (savedTheme === 'system') {
-            isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-          }
-          if (!isDark) {
-            document.documentElement.setAttribute('data-theme', 'light');
-          }
-        } catch (e) {}
-      })();
-    </script>
-    <script type="module" crossorigin src="/assets/index-kAR_jKfV.js"></script>
+    <script src="/theme-init.js"></script>
+    <script type="module" crossorigin src="/assets/index-BUDEfr5Y.js"></script>
     <link rel="modulepreload" crossorigin href="/assets/vendor-react-bRiQXVLG.js">
     <link rel="modulepreload" crossorigin href="/assets/vendor-zip-Cvi8PHmy.js">
-    <link rel="stylesheet" crossorigin href="/assets/index-D77YVywO.css">
+    <link rel="stylesheet" crossorigin href="/assets/index-DH2rQ60J.css">
   <link rel="manifest" href="/manifest.webmanifest"></head>
   <body>
     <div id="root"></div>
